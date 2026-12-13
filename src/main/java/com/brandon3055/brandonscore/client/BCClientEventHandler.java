@@ -21,7 +21,6 @@ import net.minecraft.client.renderer.MultiBufferSource;
 import net.minecraft.client.renderer.RenderType;
 import net.minecraft.client.renderer.blockentity.BlockEntityRenderDispatcher;
 import net.minecraft.client.renderer.blockentity.BlockEntityRenderer;
-import net.minecraft.client.renderer.chunk.SectionRenderDispatcher;
 import net.minecraft.client.renderer.texture.OverlayTexture;
 import net.minecraft.core.BlockPos;
 import net.minecraft.resources.ResourceKey;
@@ -59,6 +58,8 @@ public class BCClientEventHandler {
     private static int renderIndex = 0;
     private static LinkedList<ResourceKey<Level>> sortingOrder = new LinkedList<>();
     public static int elapsedTicks = 0;
+    //Linked so overlapping transparent tiles are always drawn in the same order.
+    private static final Set<BlockEntity> transparentTiles = new LinkedHashSet<>();
 
     private static Comparator<ResourceKey<Level>> sorter = (value, compare) -> {
         long totalValue = 0;
@@ -155,7 +156,6 @@ public class BCClientEventHandler {
 
         BlockEntityRenderDispatcher tileRenderDispatcher = Minecraft.getInstance().getBlockEntityRenderDispatcher();
         MultiBufferSource buffers = Minecraft.getInstance().renderBuffers().bufferSource();
-        LevelRenderer levelRenderer = event.getLevelRenderer();
         PoseStack poseStack = event.getPoseStack();
         Camera camera = event.getCamera();
         Vec3 vec3 = event.getCamera().getPosition();
@@ -163,34 +163,27 @@ public class BCClientEventHandler {
         double camY = vec3.y();
         double camZ = vec3.z();
 
-        for (SectionRenderDispatcher.RenderSection renderChunkInfo : levelRenderer.visibleSections) {
-            List<BlockEntity> list = renderChunkInfo.getCompiled().getRenderableBlockEntities();
-            for (BlockEntity tile : list) {
-                if (!ClientHooks.isBlockEntityRendererVisible(levelRenderer.blockEntityRenderDispatcher, tile, event.getFrustum())) continue;
-                BlockEntityRenderer<BlockEntity> renderer = tileRenderDispatcher.getRenderer(tile);
-                if (renderer instanceof BlockEntityRendererTransparent<BlockEntity> rendererTransparent) {
-                    BlockPos pos = tile.getBlockPos();
-                    poseStack.pushPose();
-                    poseStack.translate((double) pos.getX() - camX, (double) pos.getY() - camY, (double) pos.getZ() - camZ);
-                    renderTransparent(camera, rendererTransparent, tile, event.getPartialTick().getGameTimeDeltaPartialTick(false), poseStack, buffers);
-                    poseStack.popPose();
-                }
+        for (BlockEntity tile : transparentTiles) {
+            //Tiles can also be rendered by GUI's, possibly from a fake level. Those do not belong in the world.
+            if (tile.getLevel() != Minecraft.getInstance().level || tile.isRemoved()) continue;
+            if (!ClientHooks.isBlockEntityRendererVisible(tileRenderDispatcher, tile, event.getFrustum())) continue;
+            BlockEntityRenderer<BlockEntity> renderer = tileRenderDispatcher.getRenderer(tile);
+            if (renderer instanceof BlockEntityRendererTransparent<BlockEntity> rendererTransparent) {
+                BlockPos pos = tile.getBlockPos();
+                poseStack.pushPose();
+                poseStack.translate((double) pos.getX() - camX, (double) pos.getY() - camY, (double) pos.getZ() - camZ);
+                renderTransparent(camera, rendererTransparent, tile, event.getPartialTick().getGameTimeDeltaPartialTick(false), poseStack, buffers);
+                poseStack.popPose();
             }
         }
+        transparentTiles.clear();
+    }
 
-        synchronized (levelRenderer.globalBlockEntities) {
-            for (BlockEntity tile : levelRenderer.globalBlockEntities) {
-                if (!ClientHooks.isBlockEntityRendererVisible(levelRenderer.blockEntityRenderDispatcher, tile, event.getFrustum())) continue;
-                BlockEntityRenderer<BlockEntity> renderer = tileRenderDispatcher.getRenderer(tile);
-                if (renderer instanceof BlockEntityRendererTransparent<BlockEntity> rendererTransparent) {
-                    BlockPos blockpos3 = tile.getBlockPos();
-                    poseStack.pushPose();
-                    poseStack.translate((double) blockpos3.getX() - camX, (double) blockpos3.getY() - camY, (double) blockpos3.getZ() - camZ);
-                    renderTransparent(camera, rendererTransparent, tile, event.getPartialTick().getGameTimeDeltaPartialTick(false), poseStack, buffers);
-                    poseStack.popPose();
-                }
-            }
-        }
+    /**
+     * Queue a tile for the transparent pass of the current frame.
+     */
+    public static void addTransparentTile(BlockEntity tile) {
+        transparentTiles.add(tile);
     }
 
     public <E extends BlockEntity> void renderTransparent(Camera camera, BlockEntityRendererTransparent<E> renderer, E tile, float partialTicks, PoseStack poseStack, MultiBufferSource buffers) {
